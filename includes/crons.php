@@ -176,6 +176,31 @@ function pmpropbc_reminder_emails() {
 add_action('pmpropbc_reminder_emails', 'pmpropbc_reminder_emails');
 
 /**
+ * Record when a check order most recently became "pending" so that
+ * pmpropbc_cancel_overdue_orders() can measure the "Cancel After" grace period
+ * from that point instead of the order's original (and possibly much older)
+ * creation date.
+ *
+ * Without this, an order that is reviewed and toggled Pending -> Success -> Pending
+ * (e.g. an admin checking custom checkout fields before the check has actually
+ * arrived) keeps its original `timestamp`. If that original timestamp already
+ * predates the cancel_days cutoff, the next cron run cancels the membership and
+ * subscription immediately, even though the order only just became pending again.
+ *
+ * @since 1.1.9
+ *
+ * @param MemberOrder $order The order that just transitioned to pending.
+ */
+function pmpropbc_record_pending_since( $order ) {
+	if ( empty( $order->id ) || 'check' !== strtolower( $order->gateway ) ) {
+		return;
+	}
+
+	update_pmpro_membership_order_meta( $order->id, 'pmpropbc_pending_since', current_time( 'mysql' ) );
+}
+add_action( 'pmpro_order_status_pending', 'pmpropbc_record_pending_since' );
+
+/**
  * Cancel overdue members.
  */
 function pmpropbc_cancel_overdue_orders() {
@@ -191,15 +216,21 @@ function pmpropbc_cancel_overdue_orders() {
 		$options = pmpropbc_getOptions($level->id);
 		$date = date( "Y-m-d", strtotime( "- " . $options['cancel_days'] . " days", current_time('timestamp') ) );
 
-		//get all check orders still pending after X days
+		// Get all check orders still pending after X days.
+		// Measure "pending after X days" from pmpropbc_pending_since (when the order most
+		// recently became pending) rather than the order's original timestamp, falling back
+		// to timestamp for older orders saved before this meta existed.
 		$sqlQuery = "
-			SELECT id 
-			FROM $wpdb->pmpro_membership_orders 
-			WHERE membership_id = $level->id 
-				AND gateway = 'check' 
-				AND status = 'pending' 
-				AND timestamp <= '" . $date . "'
-			ORDER BY id
+			SELECT o.id
+			FROM $wpdb->pmpro_membership_orders o
+			LEFT JOIN $wpdb->pmpro_membership_ordermeta pm
+				ON pm.pmpro_membership_order_id = o.id
+				AND pm.meta_key = 'pmpropbc_pending_since'
+			WHERE o.membership_id = $level->id
+				AND o.gateway = 'check'
+				AND o.status = 'pending'
+				AND COALESCE( pm.meta_value, o.timestamp ) <= '" . esc_sql( $date ) . "'
+			ORDER BY o.id
 		";
 		if ( defined( 'PMPRO_CRON_LIMIT' ) ) {
 			$sqlQuery .= " LIMIT " . PMPRO_CRON_LIMIT;

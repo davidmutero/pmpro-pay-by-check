@@ -378,6 +378,14 @@ function pmpropbc_order_status_success( $morder ) {
 		pmpro_complete_async_checkout( $morder );
 		add_action( 'pmpro_update_order', 'pmpropbc_order_status_success', 10, 1 );
 		$_REQUEST = $original_request_vars;
+
+		// The delayed checkout has now been completed. Clear this meta so that if the
+		// order is later toggled back to pending and success again (e.g. an admin
+		// reviewing custom fields before flipping it to pending again while awaiting
+		// payment), we don't replay pmpro_complete_async_checkout(). Replaying it calls
+		// pmpro_changeMembershipLevel() for a level the member already has, which
+		// cancels the existing membership/subscription before "re-granting" it.
+		delete_pmpro_membership_order_meta( $morder->id, 'checkout_request_vars' );
 	} else {
 		// Send an invoice email for the order.
 		$recipient = get_user_by( 'ID', $morder->user_id );
